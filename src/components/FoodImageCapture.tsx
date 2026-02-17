@@ -97,7 +97,7 @@ export function FoodImageCapture({
         <div className="flex flex-col items-center gap-3">
           <Plus className="w-12 h-12 text-yellow-400" strokeWidth={1.5} />
           <p className="text-muted-foreground text-sm text-center">
-            음식 사진을 찍거나 업로드해주세요
+            음식 사진을 찍거나 업로드하고<br />광고를 시청해주세요
           </p>
         </div>
       </div>

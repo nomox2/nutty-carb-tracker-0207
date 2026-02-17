@@ -11,35 +11,37 @@ serve(async (req) => {
   }
 
   try {
-    const { imageBase64 } = await req.json();
-    
-    if (!imageBase64) {
+    const { imageBase64, foodName } = await req.json();
+
+    if (!imageBase64 && !foodName) {
       return new Response(
-        JSON.stringify({ error: 'Image is required' }),
+        JSON.stringify({ error: 'Image or food name is required' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
-    // Validate image size (max 10MB encoded)
-    const MAX_SIZE = 10 * 1024 * 1024;
-    if (imageBase64.length > MAX_SIZE) {
-      return new Response(
-        JSON.stringify({ error: '이미지 크기가 너무 큽니다 (최대 10MB)' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+    if (imageBase64) {
+      // Validate image size (max 10MB encoded)
+      const MAX_SIZE = 10 * 1024 * 1024;
+      if (imageBase64.length > MAX_SIZE) {
+        return new Response(
+          JSON.stringify({ error: '이미지 크기가 너무 큽니다 (최대 10MB)' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      // Validate base64 image format
+      if (!imageBase64.match(/^data:image\/(jpeg|png|jpg|webp|gif);base64,/i)) {
+        return new Response(
+          JSON.stringify({ error: '올바른 이미지 형식이 아닙니다 (JPEG, PNG, WebP, GIF만 허용)' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
     }
 
-    // Validate base64 image format
-    if (!imageBase64.match(/^data:image\/(jpeg|png|jpg|webp|gif);base64,/i)) {
-      return new Response(
-        JSON.stringify({ error: '올바른 이미지 형식이 아닙니다 (JPEG, PNG, WebP, GIF만 허용)' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
-    if (!LOVABLE_API_KEY) {
-      console.error('LOVABLE_API_KEY is not configured');
+    const GEMINI_API_KEY = Deno.env.get('GOOGLE_AI_API_KEY');
+    if (!GEMINI_API_KEY) {
+      console.error('GOOGLE_AI_API_KEY is not configured');
       return new Response(
         JSON.stringify({ error: 'API key not configured' }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -50,7 +52,7 @@ serve(async (req) => {
 - food_name: 음식 이름 (한국어)
 - description: 음식에 대한 간단한 설명과 주요 재료 (한국어, 50자 이내)
 - carbohydrate_amount: 예상 탄수화물 양 (그램, 숫자만)
-- sugar_amount: 예상 당 함량 (그램, 숫자만)  
+- sugar_amount: 예상 당 함량 (그램, 숫자만)
 - carb_level: 탄수화물 수준 ("low", "medium", "high" 중 하나)
   - low: 10g 이하
   - medium: 10-20g
@@ -62,29 +64,64 @@ serve(async (req) => {
 
 반드시 유효한 JSON 형식으로만 응답해주세요. 다른 텍스트는 포함하지 마세요.`;
 
-    const response = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${LOVABLE_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'google/gemini-2.5-flash',
-        messages: [
-          { role: 'system', content: systemPrompt },
+    let requestBody: object;
+
+    if (foodName) {
+      // 텍스트 기반 음식 이름 검색
+      requestBody = {
+        system_instruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
           {
             role: 'user',
-            content: [
-              { type: 'text', text: '이 음식의 영양 정보를 분석해주세요.' },
-              {
-                type: 'image_url',
-                image_url: { url: imageBase64 }
-              }
-            ]
-          }
+            parts: [{ text: `"${foodName}"의 영양 정보를 분석해주세요.` }],
+          },
         ],
-      }),
-    });
+      };
+    } else {
+      // base64 데이터에서 mime type과 실제 데이터 분리
+      const imageMatch = imageBase64.match(/^data:image\/(jpeg|png|jpg|webp|gif);base64,(.+)$/i);
+      if (!imageMatch) {
+        return new Response(
+          JSON.stringify({ error: '이미지 데이터 파싱 실패' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const mimeType = `image/${imageMatch[1]}`;
+      const base64Data = imageMatch[2];
+
+      requestBody = {
+        system_instruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: '이 음식의 영양 정보를 분석해주세요.' },
+              {
+                inline_data: {
+                  mime_type: mimeType,
+                  data: base64Data,
+                },
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(requestBody),
+      }
+    );
 
     if (!response.ok) {
       if (response.status === 429) {
@@ -93,14 +130,14 @@ serve(async (req) => {
           { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
-      if (response.status === 402) {
+      if (response.status === 403) {
         return new Response(
-          JSON.stringify({ error: '크레딧이 부족합니다.' }),
-          { status: 402, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          JSON.stringify({ error: 'API 키가 유효하지 않거나 할당량을 초과했습니다.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
       const errorText = await response.text();
-      console.error('AI gateway error:', response.status, errorText);
+      console.error('Gemini API error:', response.status, errorText);
       return new Response(
         JSON.stringify({ error: 'AI 분석 실패' }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -108,7 +145,7 @@ serve(async (req) => {
     }
 
     const data = await response.json();
-    const content = data.choices?.[0]?.message?.content;
+    const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
 
     if (!content) {
       return new Response(
